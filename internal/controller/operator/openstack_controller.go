@@ -167,6 +167,31 @@ func (r *OpenStackReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
+	// Only one OpenStack instance is supported per cluster because webhook
+	// configurations are cluster-scoped and would overwrite each other.
+	// Check this before adding a finalizer or patching status so duplicate
+	// instances (e.g. created before the validating webhook is active) are
+	// removed cleanly without getting stuck in Terminating or running
+	// reconcileDelete against the primary instance's webhooks.
+	if primary := selectPrimaryOpenStack(instanceList.Items, openstackHelper.GetFinalizer()); primary != nil &&
+		(primary.Namespace != instance.Namespace || primary.Name != instance.Name) {
+		Log.Info("Deleting duplicate OpenStack.operator.openstack.org instance because one already exists in the cluster",
+			"existingNamespace", primary.Namespace, "existingName", primary.Name)
+		if controllerutil.RemoveFinalizer(instance, openstackHelper.GetFinalizer()) {
+			if err := r.Update(ctx, instance); err != nil && !apierrors.IsNotFound(err) {
+				Log.Error(err, "failed to remove finalizer from duplicate OpenStack.operator.openstack.org instance")
+				return ctrl.Result{}, err
+			}
+		}
+		if instance.DeletionTimestamp.IsZero() {
+			if err := r.Delete(ctx, instance); err != nil && !apierrors.IsNotFound(err) {
+				Log.Error(err, "failed to remove duplicate OpenStack.operator.openstack.org instance")
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{}, nil
+	}
+
 	isNewInstance := instance.Status.Conditions == nil
 	if isNewInstance {
 		instance.Status.Conditions = condition.Conditions{}
@@ -223,29 +248,6 @@ func (r *OpenStackReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// If we're not deleting this and the object doesn't have our finalizer, add it.
 	if instance.DeletionTimestamp.IsZero() && controllerutil.AddFinalizer(instance, openstackHelper.GetFinalizer()) || isNewInstance {
 		return ctrl.Result{}, err
-	}
-
-	// We only want one instance of OpenStack. Ignore anything after that.
-	if len(instanceList.Items) > 0 {
-		if len(instanceList.Items) > 1 {
-			sort.Slice(instanceList.Items, func(i, j int) bool {
-				return instanceList.Items[j].CreationTimestamp.After(instanceList.Items[i].CreationTimestamp.Time)
-			})
-		}
-		if instanceList.Items[0].Name != req.Name {
-			Log.Info("Ignoring OpenStack.operator.openstack.org because one already exists and does not match existing name")
-			err = r.Delete(ctx, instance, &client.DeleteOptions{})
-			if err != nil {
-				instance.Status.Conditions.Set(condition.FalseCondition(
-					operatorv1beta1.OpenStackOperatorReadyCondition,
-					condition.ErrorReason,
-					condition.SeverityWarning,
-					operatorv1beta1.OpenStackOperatorErrorMessage,
-					err))
-				Log.Error(err, "failed to remove OpenStack.operator.openstack.org instance")
-			}
-			return ctrl.Result{}, nil
-		}
 	}
 
 	if !instance.DeletionTimestamp.IsZero() {
@@ -389,6 +391,32 @@ func (r *OpenStackReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	Log.Info("Reconcile complete.")
 	return ctrl.Result{}, nil
+}
+
+// selectPrimaryOpenStack returns the single authoritative OpenStack instance in
+// the cluster. An already-accepted instance (carrying our finalizer) always
+// takes precedence over a newly created duplicate; otherwise the earliest
+// CreationTimestamp wins, with Namespace/Name breaking ties deterministically.
+func selectPrimaryOpenStack(items []operatorv1beta1.OpenStack, finalizer string) *operatorv1beta1.OpenStack {
+	if len(items) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(items)
+	sort.Slice(sorted, func(i, j int) bool {
+		iFinalizer := controllerutil.ContainsFinalizer(&sorted[i], finalizer)
+		jFinalizer := controllerutil.ContainsFinalizer(&sorted[j], finalizer)
+		if iFinalizer != jFinalizer {
+			return iFinalizer
+		}
+		if !sorted[i].CreationTimestamp.Equal(&sorted[j].CreationTimestamp) {
+			return sorted[i].CreationTimestamp.Before(&sorted[j].CreationTimestamp)
+		}
+		if sorted[i].Namespace != sorted[j].Namespace {
+			return sorted[i].Namespace < sorted[j].Namespace
+		}
+		return sorted[i].Name < sorted[j].Name
+	})
+	return &sorted[0]
 }
 
 func deleteOwnedResources[L client.ObjectList, T any](

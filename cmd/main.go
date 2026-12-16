@@ -54,6 +54,7 @@ import (
 	assistantcontroller "github.com/openstack-k8s-operators/openstack-operator/internal/controller/assistant"
 	webhookassistantv1beta1 "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/assistant/v1beta1"
 	webhookbackupv1beta1 "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/backup/v1beta1"
+	webhookoperatorv1beta1 "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/operator/v1beta1"
 
 	// +kubebuilder:scaffold:imports
 	certmgrv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -461,6 +462,12 @@ func main() {
 
 		if err := webhookassistantv1beta1.SetupOpenStackAssistantWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "OpenStackAssistant")
+			os.Exit(1)
+		}
+
+		// nolint:goconst
+		if err := webhookoperatorv1beta1.SetupOpenStackWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "OpenStack")
 			os.Exit(1)
 		}
 		checker = mgr.GetWebhookServer().StartedChecker()

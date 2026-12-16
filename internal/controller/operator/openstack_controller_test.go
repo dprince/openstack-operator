@@ -19,16 +19,20 @@ package operator
 import (
 	"context"
 	"testing"
+	"time"
 
 	certmgrv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	. "github.com/onsi/gomega" //revive:disable:dot-imports
 
 	operatorv1beta1 "github.com/openstack-k8s-operators/openstack-operator/api/operator/v1beta1"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -231,4 +235,199 @@ func TestAdoptAwayServiceAccounts(t *testing.T) {
 
 	// Idempotent: calling it again with the reference already gone must not error.
 	g.Expect(r.adoptAwayServiceAccounts(context.Background(), instance)).To(Succeed())
+}
+
+func TestReconcileSingletonOpenStack(t *testing.T) {
+	ctx := context.Background()
+	const finalizerName = "openstack.org/openstack"
+
+	t.Run("deletes duplicate OpenStack CR in another namespace with the same name", func(t *testing.T) {
+		g := NewWithT(t)
+		s := newTestScheme(t)
+		t0 := metav1.NewTime(time.Unix(1000, 0))
+		t1 := metav1.NewTime(time.Unix(1010, 0))
+
+		primary := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "openstack-operators",
+				CreationTimestamp: t0,
+				Finalizers:        []string{finalizerName},
+			},
+		}
+		duplicate := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "other-namespace",
+				CreationTimestamp: t1,
+			},
+		}
+
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(s).
+			WithStatusSubresource(&operatorv1beta1.OpenStack{}).
+			WithObjects(primary, duplicate).
+			Build()
+		r := &OpenStackReconciler{
+			Client:  fakeClient,
+			Scheme:  s,
+			Kclient: k8sfake.NewSimpleClientset(),
+		}
+
+		_, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: "other-namespace", Name: "openstack"},
+		})
+		g.Expect(err).NotTo(HaveOccurred())
+
+		// Duplicate must be gone
+		err = fakeClient.Get(ctx, client.ObjectKeyFromObject(duplicate), &operatorv1beta1.OpenStack{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "duplicate OpenStack CR in another namespace must be deleted")
+
+		// Primary must still exist
+		gotPrimary := &operatorv1beta1.OpenStack{}
+		g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(primary), gotPrimary)).To(Succeed())
+	})
+
+	t.Run("deletes duplicate OpenStack CR in the same namespace with a different name", func(t *testing.T) {
+		g := NewWithT(t)
+		s := newTestScheme(t)
+		t0 := metav1.NewTime(time.Unix(1000, 0))
+		t1 := metav1.NewTime(time.Unix(1010, 0))
+
+		primary := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "openstack-operators",
+				CreationTimestamp: t0,
+				Finalizers:        []string{finalizerName},
+			},
+		}
+		duplicate := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack-2",
+				Namespace:         "openstack-operators",
+				CreationTimestamp: t1,
+			},
+		}
+
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(s).
+			WithStatusSubresource(&operatorv1beta1.OpenStack{}).
+			WithObjects(primary, duplicate).
+			Build()
+		r := &OpenStackReconciler{
+			Client:  fakeClient,
+			Scheme:  s,
+			Kclient: k8sfake.NewSimpleClientset(),
+		}
+
+		_, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: "openstack-operators", Name: "openstack-2"},
+		})
+		g.Expect(err).NotTo(HaveOccurred())
+
+		err = fakeClient.Get(ctx, client.ObjectKeyFromObject(duplicate), &operatorv1beta1.OpenStack{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	t.Run("keeps already-finalized primary even when newcomer has same timestamp and earlier namespace", func(t *testing.T) {
+		g := NewWithT(t)
+		s := newTestScheme(t)
+		sameTime := metav1.NewTime(time.Unix(1000, 0))
+
+		primary := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "zz-operators",
+				CreationTimestamp: sameTime,
+				Finalizers:        []string{finalizerName},
+			},
+		}
+		newcomer := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "aa-operators",
+				CreationTimestamp: sameTime,
+			},
+		}
+
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(s).
+			WithStatusSubresource(&operatorv1beta1.OpenStack{}).
+			WithObjects(primary, newcomer).
+			Build()
+		r := &OpenStackReconciler{
+			Client:  fakeClient,
+			Scheme:  s,
+			Kclient: k8sfake.NewSimpleClientset(),
+		}
+
+		_, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: "aa-operators", Name: "openstack"},
+		})
+		g.Expect(err).NotTo(HaveOccurred())
+
+		err = fakeClient.Get(ctx, client.ObjectKeyFromObject(newcomer), &operatorv1beta1.OpenStack{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "newcomer must be deleted even with same CreationTimestamp")
+
+		gotPrimary := &operatorv1beta1.OpenStack{}
+		g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(primary), gotPrimary)).To(Succeed())
+	})
+
+	t.Run("strips stale finalizer from duplicate without deleting cluster-scoped webhooks", func(t *testing.T) {
+		g := NewWithT(t)
+		s := newTestScheme(t)
+		t0 := metav1.NewTime(time.Unix(1000, 0))
+		t1 := metav1.NewTime(time.Unix(2000, 0))
+
+		primary := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "openstack-operators",
+				CreationTimestamp: t0,
+				Finalizers:        []string{finalizerName},
+			},
+		}
+		duplicateWithFinalizer := &operatorv1beta1.OpenStack{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "openstack",
+				Namespace:         "other-namespace",
+				CreationTimestamp: t1,
+				Finalizers:        []string{finalizerName},
+			},
+		}
+
+		managedWebhook := &admissionv1.ValidatingWebhookConfiguration{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "openstack-operator-validating-webhook-configuration",
+				Labels: map[string]string{"openstack.openstack.org/managed": "true"},
+			},
+		}
+		kclient := k8sfake.NewSimpleClientset(managedWebhook)
+
+		fakeClient := fakeclient.NewClientBuilder().
+			WithScheme(s).
+			WithStatusSubresource(&operatorv1beta1.OpenStack{}).
+			WithObjects(primary, duplicateWithFinalizer).
+			Build()
+		r := &OpenStackReconciler{
+			Client:  fakeClient,
+			Scheme:  s,
+			Kclient: kclient,
+		}
+
+		_, err := r.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Namespace: "other-namespace", Name: "openstack"},
+		})
+		g.Expect(err).NotTo(HaveOccurred())
+
+		// Duplicate must be deleted (not stuck in Terminating)
+		err = fakeClient.Get(ctx, client.ObjectKeyFromObject(duplicateWithFinalizer), &operatorv1beta1.OpenStack{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		// Primary's cluster-scoped ValidatingWebhookConfiguration must NOT be deleted
+		_, err = kclient.AdmissionregistrationV1().ValidatingWebhookConfigurations().Get(
+			ctx, managedWebhook.Name, metav1.GetOptions{})
+		g.Expect(err).NotTo(HaveOccurred(), "primary webhook configuration must remain intact")
+	})
 }

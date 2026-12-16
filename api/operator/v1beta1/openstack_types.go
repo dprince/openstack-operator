@@ -17,11 +17,14 @@ limitations under the License.
 package v1beta1
 
 import (
+	"context"
+
 	condition "github.com/openstack-k8s-operators/lib-common/modules/common/condition"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Operator names for OpenStack components
@@ -263,6 +266,15 @@ type OpenStackList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []OpenStack `json:"items"`
+}
+
+// GetOpenStacks returns all OpenStack resources across the cluster.
+func GetOpenStacks(ctx context.Context, c client.Client) (*OpenStackList, error) {
+	openstackList := &OpenStackList{}
+	if err := c.List(ctx, openstackList); err != nil {
+		return nil, err
+	}
+	return openstackList, nil
 }
 
 func init() {

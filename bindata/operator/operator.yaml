@@ -508,3 +508,22 @@ webhooks:
     resources:
     - openstackdataplaneservices
   sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: openstack-operator-webhook-service
+      namespace: '{{ .OperatorNamespace }}'
+      path: /validate-operator-openstack-org-v1beta1-openstack
+  failurePolicy: Fail
+  name: vopenstack-v1beta1.kb.io
+  rules:
+  - apiGroups:
+    - operator.openstack.org
+    apiVersions:
+    - v1beta1
+    operations:
+    - CREATE
+    resources:
+    - openstacks
+  sideEffects: None

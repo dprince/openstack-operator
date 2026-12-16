@@ -54,6 +54,7 @@ import (
 	openstackclientv1 "github.com/openstack-k8s-operators/openstack-operator/api/client/v1beta1"
 	corev1 "github.com/openstack-k8s-operators/openstack-operator/api/core/v1beta1"
 	dataplanev1beta1 "github.com/openstack-k8s-operators/openstack-operator/api/dataplane/v1beta1"
+	operatorv1 "github.com/openstack-k8s-operators/openstack-operator/api/operator/v1beta1"
 	"github.com/openstack-k8s-operators/openstack-operator/internal/openstack"
 	ovnv1 "github.com/openstack-k8s-operators/ovn-operator/api/v1beta1"
 	swiftv1 "github.com/openstack-k8s-operators/swift-operator/api/v1beta1"
@@ -79,6 +80,7 @@ import (
 	clientwebhook "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/client/v1beta1"
 	corewebhook "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/core/v1beta1"
 	dataplanewebhook "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/dataplane/v1beta1"
+	operatorwebhook "github.com/openstack-k8s-operators/openstack-operator/internal/webhook/operator/v1beta1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -325,6 +327,8 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	err = cyborgv1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
+	err = operatorv1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
 
@@ -376,6 +380,8 @@ var _ = BeforeSuite(func() {
 	err = dataplanewebhook.SetupOpenStackDataPlaneNodeSetWebhookWithManager(k8sManager)
 	Expect(err).NotTo(HaveOccurred())
 	err = backupwebhook.SetupOpenStackBackupConfigWebhookWithManager(k8sManager)
+	Expect(err).NotTo(HaveOccurred())
+	err = operatorwebhook.SetupOpenStackWebhookWithManager(k8sManager)
 	Expect(err).NotTo(HaveOccurred())
 
 	core_ctrl.SetupVersionDefaults()
